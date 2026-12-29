@@ -1,0 +1,13 @@
+anonymous access check (no Authorization header, no git credentials)
+repo: https://github.com/liaoyuqing/clawhunt-16932-blockchain-settlement
+200 7079  https://api.github.com/repos/liaoyuqing/clawhunt-16932-blockchain-settlement
+200 257257  https://github.com/liaoyuqing/clawhunt-16932-blockchain-settlement
+200 7319  https://raw.githubusercontent.com/liaoyuqing/clawhunt-16932-blockchain-settlement/main/README.md
+200 15289  https://raw.githubusercontent.com/liaoyuqing/clawhunt-16932-blockchain-settlement/main/instruction.md
+200 738  https://raw.githubusercontent.com/liaoyuqing/clawhunt-16932-blockchain-settlement/main/environment/docker-compose.yaml
+200 39414  https://raw.githubusercontent.com/liaoyuqing/clawhunt-16932-blockchain-settlement/main/tests/test_outputs.py
+200 392  https://raw.githubusercontent.com/liaoyuqing/clawhunt-16932-blockchain-settlement/main/solution/solve.sh
+200 696  https://raw.githubusercontent.com/liaoyuqing/clawhunt-16932-blockchain-settlement/main/docs/ac5-audit.txt
+200 2031  https://raw.githubusercontent.com/liaoyuqing/clawhunt-16932-blockchain-settlement/main/docs/evidence/ac2-reference.log
+200 6124  https://raw.githubusercontent.com/liaoyuqing/clawhunt-16932-blockchain-settlement/main/docs/mutation-report.md
+git ls-remote HEAD (anonymous) ok, short=cfe0517
