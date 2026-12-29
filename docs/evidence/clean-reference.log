@@ -1,0 +1,37 @@
+ Network settlerail16932_default Creating 
+ Network settlerail16932_default Created 
+ Container settlerail16932-db-1 Creating 
+ Container settlerail16932-db-1 Created 
+ Container settlerail16932-db-1 Starting 
+ Container settlerail16932-db-1 Started 
+ Container settlerail16932-db-1 Waiting 
+ Container settlerail16932-db-1 Healthy 
+reference solution applied to /app/settlerail
+............................                                             [100%]
+=============================== warnings summary ===============================
+../usr/local/lib/python3.11/site-packages/starlette/testclient.py:40
+  /usr/local/lib/python3.11/site-packages/starlette/testclient.py:40: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+../usr/local/lib/python3.11/site-packages/_pytest/cacheprovider.py:475
+  /usr/local/lib/python3.11/site-packages/_pytest/cacheprovider.py:475: PytestCacheWarning: could not create cache path /tests/.pytest_cache/v/cache/nodeids: [Errno 30] Read-only file system: '/tests/pytest-cache-files-l1cxw6k8'
+    config.cache.set("cache/nodeids", sorted(self.cached_nodeids))
+
+../usr/local/lib/python3.11/site-packages/_pytest/stepwise.py:51
+  /usr/local/lib/python3.11/site-packages/_pytest/stepwise.py:51: PytestCacheWarning: could not create cache path /tests/.pytest_cache/v/cache/stepwise: [Errno 30] Read-only file system: '/tests/pytest-cache-files-e7ttenfu'
+    session.config.cache.set(STEPWISE_CACHE_DIR, [])
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+28 passed, 3 warnings in 18.33s
+
+ Container settlerail16932-db-1 Running 
+ Container settlerail16932-db-1 Waiting 
+ Container settlerail16932-db-1 Healthy 
+ Container settlerail16932-app-run-893100d48b85 Creating 
+ Container settlerail16932-app-run-893100d48b85 Created 
+
+=== grading summary ===
+variant=reference
+pytest_exit=0
+reward=1
+elapsed_seconds=39.8

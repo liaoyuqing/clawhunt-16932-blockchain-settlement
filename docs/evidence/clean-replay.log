@@ -1,0 +1,13 @@
+Clean-clone replay (anonymous clone of the public repository, Windows host, Docker Engine)
+repository: https://github.com/liaoyuqing/clawhunt-16932-blockchain-settlement
+cloned HEAD (short): c7d899d (chore: force LF checkout and add anonymous access log)
+tracked files: 74
+solve_sh_CR_bytes=0
+compileall_exit=0
+mutants_check_exit=0 (all 20 mutant contexts match exactly once)
+check_trace: ok=true, plan_milestones=6, horizon_hours=72, actual_events=12, evidence_files_checked=22, total_planned_token_budget=400000, total_planned_wait_seconds=6300, problems=[]
+check_trace_exit=0
+reference: 28 passed, 3 warnings in 18.33s; pytest_exit=0; reward=1; elapsed_seconds=39.8; reference_grade_exit=0
+baseline: 25 failed, 3 passed, 4 warnings in 11.65s; pytest_exit=1; reward=0; elapsed_seconds=33.9; baseline_grade_exit=1
+secret_grep_hits=0 (git grep -i -E 'cph_|gho_|ghp_')
+full logs: docs/evidence/clean-reference.log, docs/evidence/clean-baseline.log
