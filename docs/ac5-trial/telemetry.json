@@ -1,0 +1,41 @@
+{
+  "trial_id": "16932-blind-model-trial-1",
+  "trial_type": "independent blind model attempt via fresh subagent (no hidden tests, no reference solution)",
+  "solver_agent": "delivery-16932/trial-solver-16932",
+  "model": "inherited DeepSeek Harness subagent default model (same provider family as delivery-16932)",
+  "started_at": "2026-12-29T13:34:00+00:00",
+  "finished_at": "2026-12-29T13:52:55+00:00",
+  "wall_seconds_approximate": 1135,
+  "workspace": "trial/16932-blind (environment baseline + simchain + instruction.md only)",
+  "patch": {
+    "bytes": 42622,
+    "files_changed": [
+      "settlerail/audit.py",
+      "settlerail/db.py",
+      "settlerail/disputes.py",
+      "settlerail/ledger.py",
+      "settlerail/money.py",
+      "settlerail/netting.py",
+      "settlerail/settlement.py"
+    ]
+  },
+  "grading": {
+    "passed": 28,
+    "failed": 0,
+    "errors": 0,
+    "pytest_exit": 0,
+    "reward": 1
+  },
+  "grading_elapsed_seconds": 91,
+  "tokens": null,
+  "tool_calls": null,
+  "token_usage_note": "The harness does not expose per-subagent token counters to the authoring session; no token value is fabricated.",
+  "self_test": "attempt/selftest.py reported ALL SELFTESTS PASSED; attempt/edge_selftest.py was written but not run within the solver budget",
+  "audit": {
+    "verdict": "PASS",
+    "report": "docs/ac5-audit.txt",
+    "checks": 7,
+    "failed_checks": 0
+  },
+  "summary_written_at": "2026-12-29T13:52:55+00:00"
+}

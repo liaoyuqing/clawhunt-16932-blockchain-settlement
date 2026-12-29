@@ -1,0 +1,913 @@
+diff --git a/settlerail/audit.py b/settlerail/audit.py
+index 68fff80..592f74d 100644
+--- a/settlerail/audit.py
++++ b/settlerail/audit.py
+@@ -1,6 +1,8 @@
+-"""Audit log (baseline: rows are written without a hash chain or DB guards)."""
++"""Append-only, hash-chained audit log."""
+ from datetime import datetime, timezone
+ 
++from .money import canonical_json, h32
++
+ GENESIS = "GENESIS"
+ 
+ 
+@@ -13,24 +15,51 @@ def iso(dt: datetime) -> str:
+ 
+ 
+ def append(conn, actor: str, action: str, resource_type: str, resource_id: str, details=None) -> str:
+-    import json
++    """Append one row, serialising writers so the hash chain cannot fork."""
++    # The table lock also serialises the "read last hash then insert" sequence.
++    conn.execute("LOCK TABLE audit_log IN EXCLUSIVE MODE")
++    last = conn.execute("SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
++    prev_hash = last["hash"] if last is not None else GENESIS
+     created_at = utcnow()
++    payload = details if details is not None else {}
++    canonical_details = canonical_json(payload)
++    material = "|".join([
++        prev_hash, str(actor), str(action), str(resource_type),
++        str(resource_id), canonical_details, iso(created_at),
++    ])
++    row_hash = h32(material)
+     conn.execute(
+-        "INSERT INTO audit_log(actor, action, resource_type, resource_id, details, prev_hash, hash, created_at) VALUES (%s,%s,%s,%s,%s::jsonb,%s,%s,%s)",
+-        (actor, action, resource_type, str(resource_id), json.dumps(details or {}, sort_keys=True, separators=(",", ":")), "", "", created_at),
++        "INSERT INTO audit_log(actor, action, resource_type, resource_id, details, prev_hash, hash, created_at) "
++        "VALUES (%s,%s,%s,%s,%s::jsonb,%s,%s,%s)",
++        (actor, action, resource_type, str(resource_id), canonical_details, prev_hash, row_hash, created_at),
+     )
+-    return ""
++    return row_hash
+ 
+ 
+ def verify(conn) -> dict:
+-    # The baseline trusts the rows and never recomputes anything.
+-    return {"ok": True, "checked": 0, "broken_at": None}
++    rows = conn.execute(
++        "SELECT id, actor, action, resource_type, resource_id, details, prev_hash, hash, created_at "
++        "FROM audit_log ORDER BY id"
++    ).fetchall()
++    prev_hash = GENESIS
++    checked = 0
++    for row in rows:
++        checked += 1
++        expected_material = "|".join([
++            prev_hash, row["actor"], row["action"], row["resource_type"],
++            str(row["resource_id"]), canonical_json(row["details"]), iso(row["created_at"]),
++        ])
++        if row["prev_hash"] != prev_hash or row["hash"] != h32(expected_material):
++            return {"ok": False, "checked": checked, "broken_at": row["id"]}
++        prev_hash = row["hash"]
++    return {"ok": True, "checked": checked, "broken_at": None}
+ 
+ 
+ def rows(conn, limit: int = 200, offset: int = 0) -> dict:
+     total = int(conn.execute("SELECT COUNT(*) AS c FROM audit_log").fetchone()["c"])
+     data = conn.execute(
+-        "SELECT id, actor, action, resource_type, resource_id, details, prev_hash, hash, created_at FROM audit_log ORDER BY id LIMIT %s OFFSET %s",
++        "SELECT id, actor, action, resource_type, resource_id, details, prev_hash, hash, created_at "
++        "FROM audit_log ORDER BY id LIMIT %s OFFSET %s",
+         (limit, offset),
+     ).fetchall()
+     return {
+diff --git a/settlerail/db.py b/settlerail/db.py
+index f5b61af..a9b9764 100644
+--- a/settlerail/db.py
++++ b/settlerail/db.py
+@@ -64,4 +64,6 @@ def drop_schema(conn):
+ 
+ def init_schema(conn):
+     for statement in DDL:
++        conn.execute(statement)
++    for statement in TRIGGER_DDL:
+         conn.execute(statement)
+\ No newline at end of file
+diff --git a/settlerail/disputes.py b/settlerail/disputes.py
+index 5af867d..3ae72b1 100644
+--- a/settlerail/disputes.py
++++ b/settlerail/disputes.py
+@@ -1,10 +1,24 @@
+-"""Disputes (baseline): records a dispute but does not freeze accounts or hold batches."""
++"""Disputes: account freezes and batch holds."""
+ import uuid
+ 
+ from fastapi import HTTPException
+ 
+-from . import audit
++from . import audit, settlement
+ from .audit import utcnow
++from .money import decimal_to_int
++import simchain.sim as sim
++
++
++def _batches_for_account(conn, account_id, only_held=False):
++    sql = (
++        "SELECT DISTINCT b.* FROM settlement_batches b "
++        "JOIN settlement_positions p ON p.batch_id = b.batch_id "
++        "WHERE p.account_id = %s AND b.status <> 'final' "
++    )
++    if only_held:
++        sql += "AND b.on_hold = true "
++    sql += "ORDER BY b.batch_id"
++    return conn.execute(sql, (account_id,)).fetchall()
+ 
+ 
+ def open_dispute(conn, body, actor="api"):
+@@ -18,21 +32,89 @@ def open_dispute(conn, body, actor="api"):
+         raise HTTPException(status_code=422, detail="invalid_reason")
+     if conn.execute("SELECT 1 FROM accounts WHERE account_id = %s", (account_id,)).fetchone() is None:
+         raise HTTPException(status_code=404, detail="account_not_found")
++    already = conn.execute(
++        "SELECT 1 FROM disputes WHERE account_id = %s AND status = 'open' LIMIT 1", (account_id,)
++    ).fetchone()
++    if already is not None:
++        raise HTTPException(status_code=409, detail="dispute_already_open")
++
+     dispute_id = "dsp-" + uuid.uuid4().hex[:16]
+     now = utcnow()
+     conn.execute(
+         "INSERT INTO disputes(dispute_id, account_id, reason, status, opened_at) VALUES (%s,%s,%s,'open',%s)",
+         (dispute_id, account_id, reason.strip(), now),
+     )
+-    audit.append(conn, actor, "dispute.opened", "dispute", dispute_id, {"dispute_id": dispute_id, "account_id": account_id})
+-    return {"dispute_id": dispute_id, "account_id": account_id, "status": "open", "held_batches": [], "opened_at": audit.iso(now)}
++    batch_rows = _batches_for_account(conn, account_id)
++    held_batches = [row["batch_id"] for row in batch_rows]
++    for batch_id in held_batches:
++        conn.execute(
++            "UPDATE settlement_batches SET on_hold = true, updated_at = %s WHERE batch_id = %s",
++            (now, batch_id),
++        )
++    audit.append(conn, actor, "dispute.opened", "dispute", dispute_id, {
++        "dispute_id": dispute_id, "account_id": account_id, "held_batches": held_batches,
++    })
++    return {
++        "dispute_id": dispute_id, "account_id": account_id, "status": "open",
++        "held_batches": held_batches, "opened_at": audit.iso(now),
++    }
+ 
+ 
+ def release_dispute(conn, dispute_id, actor="api"):
+-    row = conn.execute("SELECT * FROM disputes WHERE dispute_id = %s", (dispute_id,)).fetchone()
++    row = conn.execute("SELECT * FROM disputes WHERE dispute_id = %s FOR UPDATE", (dispute_id,)).fetchone()
+     if row is None:
+         raise HTTPException(status_code=404, detail="dispute_not_found")
++    if row["status"] != "open":
++        raise HTTPException(status_code=409, detail="dispute_already_released")
++
+     now = utcnow()
+-    conn.execute("UPDATE disputes SET status = 'released', released_at = %s WHERE dispute_id = %s", (now, dispute_id))
+-    audit.append(conn, actor, "dispute.released", "dispute", dispute_id, {"dispute_id": dispute_id, "account_id": row["account_id"]})
+-    return {"dispute_id": dispute_id, "account_id": row["account_id"], "status": "released", "released_batches": [], "batches": []}
++    conn.execute(
++        "UPDATE disputes SET status = 'released', released_at = %s WHERE dispute_id = %s", (now, dispute_id)
++    )
++    chain_ok, _broken_at = sim.verify_chain(conn)
++    head = sim.tip(conn)
++    tip_height = int(head["height"]) if head else 0
++    released = []
++    batch_views = []
++    for batch in _batches_for_account(conn, row["account_id"], only_held=True):
++        other_open = conn.execute(
++            "SELECT 1 FROM disputes d JOIN settlement_positions p ON p.account_id = d.account_id "
++            "WHERE p.batch_id = %s AND d.status = 'open' LIMIT 1", (batch["batch_id"],)
++        ).fetchone()
++        if other_open is not None:
++            continue
++        conn.execute(
++            "UPDATE settlement_batches SET on_hold = false, updated_at = %s WHERE batch_id = %s",
++            (now, batch["batch_id"]),
++        )
++        batch = settlement.get_batch(conn, batch["batch_id"])
++        tx = None
++        if batch["txid"] is not None:
++            tx = conn.execute("SELECT * FROM chain_txs WHERE txid = %s", (batch["txid"],)).fetchone()
++        confirmations = 0
++        if tx is None or tx["status"] == "orphaned":
++            valid = True
++            target = "computed"
++            tx = None
++        else:
++            valid, _reasons = settlement.validate_transaction(batch, tx, settlement.operator_id())
++            if tx["status"] == "included" and tx["block_height"] is not None:
++                confirmations = tip_height - int(tx["block_height"]) + 1
++            target = settlement.compute_target(batch, tx, valid, confirmations, chain_ok)
++        updated = settlement.sync_batch(
++            conn, batch, target, tx=tx, valid=valid, confirmations=confirmations,
++            chain_ok=chain_ok, actor=actor, now=now,
++        )
++        released.append(batch["batch_id"])
++        batch_views.append({
++            "batch_id": batch["batch_id"], "status": settlement.display_status(updated),
++            "confirmations": int(decimal_to_int(updated["confirmations"])),
++        })
++    audit.append(conn, actor, "dispute.released", "dispute", dispute_id, {
++        "dispute_id": dispute_id, "account_id": row["account_id"],
++        "released_batches": released,
++    })
++    return {
++        "dispute_id": dispute_id, "account_id": row["account_id"], "status": "released",
++        "released_batches": released, "batches": batch_views,
++    }
+diff --git a/settlerail/ledger.py b/settlerail/ledger.py
+index 12a20e5..0a638ee 100644
+--- a/settlerail/ledger.py
++++ b/settlerail/ledger.py
+@@ -1,11 +1,11 @@
+-"""Double-entry ledger (baseline: weakly validated journals, float balances)."""
+-from decimal import Decimal
++"""Double-entry ledger with exact integer amounts."""
++from collections import Counter
+ 
+ from fastapi import HTTPException
+ 
+ from . import audit
+ from .audit import utcnow
+-from .money import parse_amount
++from .money import decimal_to_int, parse_amount
+ 
+ 
+ def _account_exists(conn, account_id):
+@@ -16,7 +16,7 @@ def _postings_of(conn, entry_id):
+     rows = conn.execute(
+         "SELECT account_id, amount_minor FROM postings WHERE entry_id = %s ORDER BY posting_id", (entry_id,)
+     ).fetchall()
+-    return [(r["account_id"], int(float(r["amount_minor"]))) for r in rows]
++    return [(r["account_id"], decimal_to_int(r["amount_minor"])) for r in rows]
+ 
+ 
+ def entry_view(conn, row, created=None):
+@@ -35,6 +35,13 @@ def entry_view(conn, row, created=None):
+     return view
+ 
+ 
++def _same_payload(conn, existing, asset, description, parsed):
++    if existing["asset"] != asset or existing["description"] != description:
++        return False
++    original = _postings_of(conn, existing["entry_id"])
++    return Counter(original) == Counter(parsed)
++
++
+ def create_journal(conn, body, actor="api"):
+     if not isinstance(body, dict):
+         raise HTTPException(status_code=422, detail="invalid_body")
+@@ -45,6 +52,8 @@ def create_journal(conn, body, actor="api"):
+     if not isinstance(description, str):
+         raise HTTPException(status_code=422, detail="invalid_description")
+     external_ref = body.get("external_ref")
++    if external_ref is not None and not isinstance(external_ref, str):
++        raise HTTPException(status_code=422, detail="invalid_external_ref")
+     postings = body.get("postings")
+     if not isinstance(postings, list) or len(postings) < 2:
+         raise HTTPException(status_code=422, detail="at_least_two_postings_required")
+@@ -60,16 +69,34 @@ def create_journal(conn, body, actor="api"):
+         except ValueError as exc:
+             raise HTTPException(status_code=422, detail=str(exc))
+         parsed.append((account_id, amount))
++    if sum(amount for _, amount in parsed) != 0:
++        raise HTTPException(status_code=422, detail="postings_do_not_sum_to_zero")
++
++    # Idempotency is checked before mutable state (disputes): a retry of the
++    # original request must not create a second entry or fail spuriously.
++    if external_ref is not None:
++        existing = conn.execute(
++            "SELECT * FROM journal_entries WHERE external_ref = %s", (external_ref,)
++        ).fetchone()
++        if existing is not None:
++            if _same_payload(conn, existing, asset, description, parsed):
++                return entry_view(conn, existing, created=False)
++            raise HTTPException(status_code=409, detail="external_ref_conflict")
++
+     for account_id, _ in parsed:
+         if not _account_exists(conn, account_id):
+             raise HTTPException(status_code=404, detail="account_not_found")
+-    if external_ref:
+-        existing = conn.execute("SELECT 1 FROM journal_entries WHERE external_ref = %s", (external_ref,)).fetchone()
+-        if existing is not None:
+-            raise HTTPException(status_code=409, detail="external_ref_conflict")
++    for account_id in {account_id for account_id, _ in parsed}:
++        open_dispute = conn.execute(
++            "SELECT 1 FROM disputes WHERE account_id = %s AND status = 'open' LIMIT 1", (account_id,)
++        ).fetchone()
++        if open_dispute is not None:
++            raise HTTPException(status_code=409, detail="account_disputed")
++
+     now = utcnow()
+     row = conn.execute(
+-        "INSERT INTO journal_entries(external_ref, asset, description, cycle_id, created_at) VALUES (%s,%s,%s,NULL,%s) RETURNING entry_id, external_ref, asset, description, cycle_id, created_at",
++        "INSERT INTO journal_entries(external_ref, asset, description, cycle_id, created_at) "
++        "VALUES (%s,%s,%s,NULL,%s) RETURNING entry_id, external_ref, asset, description, cycle_id, created_at",
+         (external_ref, asset, description, now),
+     ).fetchone()
+     for account_id, amount in parsed:
+@@ -77,7 +104,10 @@ def create_journal(conn, body, actor="api"):
+             "INSERT INTO postings(entry_id, account_id, amount_minor, created_at) VALUES (%s,%s,%s,%s)",
+             (row["entry_id"], account_id, amount, now),
+         )
+-    audit.append(conn, actor, "journal.created", "journal_entry", str(row["entry_id"]), {"entry_id": row["entry_id"], "asset": asset})
++    audit.append(conn, actor, "journal.created", "journal_entry", str(row["entry_id"]), {
++        "entry_id": row["entry_id"], "asset": asset, "external_ref": external_ref,
++        "posting_count": len(parsed),
++    })
+     return entry_view(conn, row, created=True)
+ 
+ 
+@@ -92,10 +122,16 @@ def balances(conn, account_id):
+     if not _account_exists(conn, account_id):
+         raise HTTPException(status_code=404, detail="account_not_found")
+     rows = conn.execute(
+-        "SELECT a.symbol AS asset, COALESCE((SELECT SUM(p.amount_minor) FROM postings p JOIN journal_entries je ON je.entry_id = p.entry_id WHERE p.account_id = %s AND je.asset = a.symbol), 0) AS balance FROM assets a ORDER BY a.symbol",
+-        (account_id,),
++        "SELECT je.asset AS asset, SUM(p.amount_minor) AS total "
++        "FROM postings p JOIN journal_entries je ON je.entry_id = p.entry_id "
++        "WHERE p.account_id = %s GROUP BY je.asset", (account_id,)
+     ).fetchall()
++    totals = {r["asset"]: decimal_to_int(r["total"]) for r in rows}
++    assets = conn.execute("SELECT symbol FROM assets ORDER BY symbol").fetchall()
+     return {
+         "account_id": account_id,
+-        "balances": [{"asset": r["asset"], "balance_minor": str(int(float(r["balance"])))} for r in rows],
++        "balances": [
++            {"asset": row["symbol"], "balance_minor": str(totals.get(row["symbol"], 0))}
++            for row in assets
++        ],
+     }
+diff --git a/settlerail/money.py b/settlerail/money.py
+index 90afc68..1b936ff 100644
+--- a/settlerail/money.py
++++ b/settlerail/money.py
+@@ -1,20 +1,32 @@
+-"""Minor-unit helpers (baseline: converts through float, validates weakly)."""
++"""Exact minor-unit amount helpers."""
+ import hashlib
+ import json
++import re
++from decimal import Decimal
+ 
+ MAX_ABS = 10 ** 30
++_AMOUNT_RE = re.compile(r"(0|-?[1-9][0-9]*)")
+ 
+ 
+ def parse_amount(value) -> int:
+-    try:
+-        amount = int(float(value))
+-    except (TypeError, ValueError):
+-        raise ValueError("amount_minor must be a number")
++    """Parse a canonical, non-zero integer minor-unit string."""
++    if not isinstance(value, str) or _AMOUNT_RE.fullmatch(value) is None:
++        raise ValueError("amount_minor must be a canonical integer string")
++    if value == "0":
++        raise ValueError("amount_minor must be non-zero")
++    amount = int(value)
+     if abs(amount) > MAX_ABS:
+         raise ValueError("amount_minor exceeds the 10^30 limit")
+     return amount
+ 
+ 
++def decimal_to_int(value) -> int:
++    """Convert a PostgreSQL NUMERIC/Decimal (or an int) exactly."""
++    if isinstance(value, Decimal):
++        return int(value)
++    return int(value)
++
++
+ def canonical_json(data) -> str:
+     return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+ 
+diff --git a/settlerail/netting.py b/settlerail/netting.py
+index 5f3886e..2a184d8 100644
+--- a/settlerail/netting.py
++++ b/settlerail/netting.py
+@@ -1,12 +1,15 @@
+-"""Netting (baseline: builds batches but never assigns entries, ignores disputes)."""
++"""Multi-asset netting."""
+ import uuid
+-from decimal import Decimal
+ 
+ from fastapi import HTTPException
+ 
+ from . import audit
+ from .audit import utcnow
+-from .money import h32
++from .money import decimal_to_int, h32
++
++
++def display_status(row):
++    return "on_hold" if row["on_hold"] else row["status"]
+ 
+ 
+ def batch_summary(conn, row):
+@@ -16,10 +19,10 @@ def batch_summary(conn, row):
+     return {
+         "batch_id": row["batch_id"],
+         "asset": row["asset"],
+-        "status": row["status"],
++        "status": display_status(row),
+         "chain_status": row["status"],
+         "on_hold": row["on_hold"],
+-        "total_debit_minor": str(int(Decimal(row["total_debit_minor"]))),
++        "total_debit_minor": str(decimal_to_int(row["total_debit_minor"])),
+         "position_count": count,
+         "positions_sha256": row["positions_sha256"],
+         "commitment": row["commitment"],
+@@ -28,7 +31,7 @@ def batch_summary(conn, row):
+ 
+ def _batch_rows(conn, period_id):
+     return conn.execute(
+-        "SELECT * FROM settlement_batches WHERE period_id = %s ORDER BY asset", (period_id,)
++        "SELECT * FROM settlement_batches WHERE period_id = %s ORDER BY asset, batch_id", (period_id,)
+     ).fetchall()
+ 
+ 
+@@ -41,30 +44,51 @@ def run(conn, period_id, actor="api"):
+             "period_id": period_id, "created": False, "entry_count": existing["entry_count"],
+             "batches": [batch_summary(conn, r) for r in _batch_rows(conn, period_id)],
+         }
+-    entries = conn.execute("SELECT entry_id FROM journal_entries WHERE cycle_id IS NULL ORDER BY entry_id").fetchall()
+-    if not entries:
++
++    # Lock the candidate rows so two concurrent netting requests cannot absorb
++    # the same journal entries into different periods.
++    entries = conn.execute(
++        "SELECT entry_id FROM journal_entries WHERE cycle_id IS NULL ORDER BY entry_id FOR UPDATE"
++    ).fetchall()
++    entry_ids = [int(r["entry_id"]) for r in entries]
++    if not entry_ids:
+         raise HTTPException(status_code=409, detail="nothing_to_net")
++
+     rows = conn.execute(
+         "SELECT je.asset AS asset, p.account_id AS account_id, SUM(p.amount_minor) AS net "
+         "FROM journal_entries je JOIN postings p ON p.entry_id = je.entry_id "
+-        "WHERE je.cycle_id IS NULL GROUP BY je.asset, p.account_id"
++        "WHERE p.entry_id = ANY(%s) GROUP BY je.asset, p.account_id", (entry_ids,)
+     ).fetchall()
+     by_asset = {}
+     for row in rows:
+-        by_asset.setdefault(row["asset"], []).append((row["account_id"], int(Decimal(row["net"]))))
++        by_asset.setdefault(row["asset"], {})[row["account_id"]] = decimal_to_int(row["net"])
++
++    # Validate every asset before mutating anything.  A non-zero sum is a
++    # ledger integrity failure, not a partially-created cycle.
++    for asset, nets in by_asset.items():
++        if sum(nets.values()) != 0:
++            raise HTTPException(status_code=409, detail="ledger_imbalanced")
++
++    disputed_accounts = {
++        r["account_id"] for r in conn.execute(
++            "SELECT account_id FROM disputes WHERE status = 'open'"
++        ).fetchall()
++    }
+     now = utcnow()
+     batch_ids = []
+     for asset in sorted(by_asset):
+-        positions = sorted((account_id, net) for account_id, net in by_asset[asset] if net != 0)
++        positions = sorted((account_id, net) for account_id, net in by_asset[asset].items() if net != 0)
+         if not positions:
+             continue
+         total_debit = sum(-net for _, net in positions if net < 0)
+         positions_sha256 = h32("".join(f"{account_id}:{net}\n" for account_id, net in positions))
+         batch_id = "bat-" + uuid.uuid4().hex[:16]
+         commitment = h32(f"{batch_id}|{asset}|{total_debit}|{positions_sha256}")
++        on_hold = any(account_id in disputed_accounts for account_id, _ in positions)
+         conn.execute(
+-            "INSERT INTO settlement_batches(batch_id, period_id, asset, status, on_hold, total_debit_minor, positions_sha256, commitment, attempt, confirmations, commitment_ok, chain_ok, created_at, updated_at) VALUES (%s,%s,%s,'computed',false,%s,%s,%s,0,0,true,true,%s,%s)",
+-            (batch_id, period_id, asset, total_debit, positions_sha256, commitment, now, now),
++            "INSERT INTO settlement_batches(batch_id, period_id, asset, status, on_hold, total_debit_minor, positions_sha256, commitment, attempt, confirmations, commitment_ok, chain_ok, created_at, updated_at) "
++            "VALUES (%s,%s,%s,'computed',%s,%s,%s,%s,0,0,true,true,%s,%s)",
++            (batch_id, period_id, asset, on_hold, total_debit, positions_sha256, commitment, now, now),
+         )
+         for account_id, net in positions:
+             conn.execute(
+@@ -72,14 +96,19 @@ def run(conn, period_id, actor="api"):
+                 (batch_id, account_id, net),
+             )
+         batch_ids.append(batch_id)
++
++    conn.execute(
++        "UPDATE journal_entries SET cycle_id = %s WHERE entry_id = ANY(%s)", (period_id, entry_ids)
++    )
+     conn.execute(
+         "INSERT INTO netting_cycles(period_id, entry_count, batch_count, created_at) VALUES (%s,%s,%s,%s)",
+-        (period_id, len(entries), len(batch_ids), now),
++        (period_id, len(entry_ids), len(batch_ids), now),
+     )
+     audit.append(conn, actor, "netting.computed", "netting_cycle", period_id, {
+-        "period_id": period_id, "entry_count": len(entries), "batch_count": len(batch_ids),
++        "period_id": period_id, "entry_count": len(entry_ids), "batch_count": len(batch_ids),
++        "batch_ids": sorted(batch_ids),
+     })
+     return {
+-        "period_id": period_id, "created": True, "entry_count": len(entries),
++        "period_id": period_id, "created": True, "entry_count": len(entry_ids),
+         "batches": [batch_summary(conn, r) for r in _batch_rows(conn, period_id)],
+     }
+diff --git a/settlerail/settlement.py b/settlerail/settlement.py
+index 2c9b089..a157222 100644
+--- a/settlerail/settlement.py
++++ b/settlerail/settlement.py
+@@ -1,11 +1,9 @@
+-"""Settlement (baseline): submits and finalizes on first inclusion, no nonce/finality/reorg logic."""
+-from decimal import Decimal
+-
++"""Settlement submission, chain observation, finality and reconciliation."""
+ from fastapi import HTTPException
+ 
+ from . import audit, config
+ from .audit import utcnow
+-from .money import canonical_json, h32
++from .money import canonical_json, decimal_to_int, h32
+ import simchain.sim as sim
+ 
+ 
+@@ -14,7 +12,10 @@ def operator_id() -> str:
+ 
+ 
+ def get_batch(conn, batch_id, lock=False):
+-    row = conn.execute("SELECT * FROM settlement_batches WHERE batch_id = %s", (batch_id,)).fetchone()
++    sql = "SELECT * FROM settlement_batches WHERE batch_id = %s"
++    if lock:
++        sql += " FOR UPDATE"
++    row = conn.execute(sql, (batch_id,)).fetchone()
+     if row is None:
+         raise HTTPException(status_code=404, detail="batch_not_found")
+     return row
+@@ -22,18 +23,45 @@ def get_batch(conn, batch_id, lock=False):
+ 
+ def positions_of(conn, batch_id):
+     rows = conn.execute(
+-        "SELECT account_id, net_minor FROM settlement_positions WHERE batch_id = %s ORDER BY account_id", (batch_id,)
++        "SELECT account_id, net_minor FROM settlement_positions WHERE batch_id = %s ORDER BY account_id",
++        (batch_id,),
+     ).fetchall()
+-    return [(r["account_id"], int(Decimal(r["net_minor"]))) for r in rows]
++    return [(r["account_id"], decimal_to_int(r["net_minor"])) for r in rows]
++
++
++def position_digest(positions):
++    ordered = sorted(positions, key=lambda item: item[0])
++    return h32("".join(f"{account_id}:{net}\n" for account_id, net in ordered))
++
++
++def display_status(row):
++    return "on_hold" if row["on_hold"] else row["status"]
++
++
++def batch_summary(conn, row):
++    count = int(conn.execute(
++        "SELECT COUNT(*) AS c FROM settlement_positions WHERE batch_id = %s", (row["batch_id"],)
++    ).fetchone()["c"])
++    return {
++        "batch_id": row["batch_id"],
++        "asset": row["asset"],
++        "status": display_status(row),
++        "chain_status": row["status"],
++        "on_hold": row["on_hold"],
++        "total_debit_minor": str(decimal_to_int(row["total_debit_minor"])),
++        "position_count": count,
++        "positions_sha256": row["positions_sha256"],
++        "commitment": row["commitment"],
++    }
+ 
+ 
+ def batch_view(conn, row):
+     positions = positions_of(conn, row["batch_id"])
+     return {
+         "batch_id": row["batch_id"], "period_id": row["period_id"], "asset": row["asset"],
+-        "status": "on_hold" if row["on_hold"] else row["status"], "chain_status": row["status"],
++        "status": display_status(row), "chain_status": row["status"],
+         "on_hold": row["on_hold"],
+-        "total_debit_minor": str(int(Decimal(row["total_debit_minor"]))),
++        "total_debit_minor": str(decimal_to_int(row["total_debit_minor"])),
+         "positions_sha256": row["positions_sha256"], "commitment": row["commitment"],
+         "positions": [{"account_id": a, "net_minor": str(n)} for a, n in positions],
+         "txid": row["txid"], "nonce": row["nonce"], "attempt": row["attempt"],
+@@ -44,55 +72,302 @@ def batch_view(conn, row):
+     }
+ 
+ 
++def _delete_confirmation(conn, batch_id):
++    conn.execute("DELETE FROM settlement_confirmations WHERE batch_id = %s", (batch_id,))
++
++
++def validate_transaction(batch, tx, operator=None):
++    """Check the transaction payload against both chain_txs and the batch."""
++    operator = operator or operator_id()
++    if tx is None:
++        return False, ["missing_transaction"]
++    reasons = []
++    payload = tx["payload"]
++    if not isinstance(payload, dict):
++        return False, ["payload_not_object"]
++    expected_keys = {"attempt", "asset", "batch_id", "commitment", "nonce", "operator", "period_id"}
++    if set(payload.keys()) != expected_keys:
++        reasons.append("payload_keys")
++    try:
++        payload_canonical = canonical_json(payload)
++        payload_hash = h32(payload_canonical)
++    except (TypeError, ValueError):
++        return False, reasons + ["payload_unserializable"]
++    if tx["payload_hash"] != payload_hash:
++        reasons.append("payload_hash")
++    comparisons = [
++        ("batch_id", tx["batch_id"], batch["batch_id"]),
++        ("batch_id", payload.get("batch_id"), batch["batch_id"]),
++        ("asset", tx["asset"], batch["asset"]),
++        ("asset", payload.get("asset"), batch["asset"]),
++        ("commitment", tx["commitment"], batch["commitment"]),
++        ("commitment", payload.get("commitment"), batch["commitment"]),
++        ("period_id", payload.get("period_id"), batch["period_id"]),
++        ("operator", tx["operator"], operator),
++        ("operator", payload.get("operator"), operator),
++        ("nonce", tx["nonce"], batch["nonce"]),
++        ("nonce", payload.get("nonce"), batch["nonce"]),
++        ("attempt", tx["attempt"], batch["attempt"]),
++        ("attempt", payload.get("attempt"), batch["attempt"]),
++    ]
++    for name, actual, expected in comparisons:
++        if actual != expected:
++            reasons.append(name)
++    expected_txid = h32(
++        f"{operator}|{tx['nonce']}|{tx['batch_id']}|{tx['commitment']}|{tx['attempt']}|{tx['payload_hash']}"
++    )
++    if tx["txid"] != expected_txid:
++        reasons.append("txid")
++    # Preserve order while deduplicating reason names.
++    reasons = list(dict.fromkeys(reasons))
++    return (not reasons), reasons
++
++
++def compute_target(batch, tx, valid=True, confirmations=0, chain_ok=True):
++    """Return the status implied by the canonical chain."""
++    if not batch["txid"]:
++        return "computed"
++    if tx is None or tx["status"] == "orphaned":
++        return "reverted"
++    if tx["status"] == "pending":
++        return "submitted"
++    if tx["status"] == "included":
++        if chain_ok and valid and not batch["on_hold"] and int(confirmations) >= 12:
++            return "final"
++        return "tentative"
++    return "reverted"
++
++
++def sync_batch(conn, batch, target, tx=None, valid=True, confirmations=0, chain_ok=True, actor="api", now=None):
++    """Apply a chain-derived status and emit exactly the required transition audits."""
++    now = now or utcnow()
++    previous = batch["status"]
++    if target in ("computed", "submitted", "reverted"):
++        confirmations = 0
++    block_height = None
++    block_hash = None
++    if target in ("tentative", "final") and tx is not None and tx.get("block_height") is not None:
++        block_height = int(tx["block_height"])
++        block_hash = tx["block_hash"]
++    finalized_at = None
++    if target == "final":
++        finalized_at = batch["finalized_at"] or now
++    txid = None if target == "computed" else batch["txid"]
++    nonce = None if target == "computed" else batch["nonce"]
++    conn.execute(
++        "UPDATE settlement_batches SET status=%s, confirmations=%s, block_height=%s, block_hash=%s, "
++        "commitment_ok=%s, chain_ok=%s, finalized_at=%s, txid=%s, nonce=%s, updated_at=%s WHERE batch_id=%s",
++        (target, int(confirmations), block_height, block_hash, bool(valid), bool(chain_ok),
++         finalized_at, txid, nonce, now, batch["batch_id"]),
++    )
++    if target == "final":
++        conn.execute(
++            "INSERT INTO settlement_confirmations(batch_id, txid, block_height, block_hash, confirmations, finalized_at) "
++            "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (batch_id) DO UPDATE SET "
++            "txid=EXCLUDED.txid, block_height=EXCLUDED.block_height, block_hash=EXCLUDED.block_hash, "
++            "confirmations=EXCLUDED.confirmations, finalized_at=EXCLUDED.finalized_at",
++            (batch["batch_id"], txid, block_height, block_hash, int(confirmations), finalized_at),
++        )
++    else:
++        _delete_confirmation(conn, batch["batch_id"])
++
++    if previous != target:
++        details = {
++            "batch_id": batch["batch_id"], "asset": batch["asset"], "txid": txid,
++            "nonce": nonce, "attempt": batch["attempt"],
++            "confirmations": int(confirmations), "block_height": block_height,
++            "block_hash": block_hash, "previous_status": previous,
++        }
++        if target == "tentative":
++            audit.append(conn, actor, "settlement.tentative", "settlement_batch", batch["batch_id"], details)
++        elif target == "final":
++            audit.append(conn, actor, "settlement.final", "settlement_batch", batch["batch_id"], details)
++        elif target == "reverted":
++            audit.append(conn, actor, "settlement.reverted", "settlement_batch", batch["batch_id"], details)
++    return get_batch(conn, batch["batch_id"])
++
++
+ def submit(conn, batch_id, actor="api"):
+     batch = get_batch(conn, batch_id, lock=True)
+-    if batch["status"] in ("submitted", "tentative", "final") and batch["txid"]:
+-        return {"batch": batch_view(conn, batch), "created": False}
+-    nonce = 1
++    if batch["on_hold"]:
++        raise HTTPException(status_code=409, detail="batch_on_hold")
++    if batch["status"] in ("submitted", "tentative", "final"):
++        if batch["txid"]:
++            return {"batch": batch_view(conn, batch), "created": False}
++        raise HTTPException(status_code=409, detail="invalid_batch_state")
++    if batch["status"] not in ("computed", "reverted"):
++        raise HTTPException(status_code=409, detail="invalid_batch_state")
++
++    positions = positions_of(conn, batch_id)
++    total = sum(net for _, net in positions)
++    if not positions or total != 0 or position_digest(positions) != batch["positions_sha256"]:
++        raise HTTPException(status_code=409, detail="positions_invalid")
++
++    operator = operator_id()
++    if sim.has_nonce_gap(conn, operator):
++        raise HTTPException(status_code=409, detail="nonce_gap")
++    nonce = int(sim.next_nonce(conn, operator))
+     attempt = int(batch["attempt"]) + 1
+     payload = {
+-        "batch_id": batch_id, "asset": batch["asset"], "period_id": batch["period_id"],
+-        "commitment": batch["commitment"], "operator": operator_id(),
+-        "nonce": nonce, "attempt": attempt,
++        "attempt": attempt,
++        "asset": batch["asset"],
++        "batch_id": batch_id,
++        "commitment": batch["commitment"],
++        "nonce": nonce,
++        "operator": operator,
++        "period_id": batch["period_id"],
+     }
+     payload_hash = h32(canonical_json(payload))
+-    txid = h32(f"{operator_id()}|{nonce}|{batch_id}|{batch['commitment']}|{attempt}|{payload_hash}")
++    txid = h32(f"{operator}|{nonce}|{batch_id}|{batch['commitment']}|{attempt}|{payload_hash}")
++    head = sim.tip(conn)
++    anchor_parent_hash = head["hash"] if head else sim.GENESIS_PARENT
+     now = utcnow()
+-    conn.execute(
++    inserted = conn.execute(
+         "INSERT INTO chain_txs(txid, operator, nonce, batch_id, asset, commitment, payload, payload_hash, submitted_at, status, attempt) "
+-        "VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'pending',%s) ON CONFLICT (txid) DO NOTHING",
+-        (txid, operator_id(), nonce, batch_id, batch["asset"], batch["commitment"], canonical_json(payload), payload_hash, int(now.timestamp()), attempt),
+-    )
++        "VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'pending',%s) ON CONFLICT (txid) DO NOTHING RETURNING txid",
++        (txid, operator, nonce, batch_id, batch["asset"], batch["commitment"], canonical_json(payload),
++         payload_hash, int(now.timestamp()), attempt),
++    ).fetchone()
++    if inserted is None:
++        raise HTTPException(status_code=409, detail="transaction_exists")
++    _delete_confirmation(conn, batch_id)
+     conn.execute(
+-        "UPDATE settlement_batches SET status = 'submitted', txid = %s, nonce = %s, attempt = %s, confirmations = 0, updated_at = %s WHERE batch_id = %s",
++        "UPDATE settlement_batches SET status='submitted', txid=%s, nonce=%s, attempt=%s, confirmations=0, "
++        "block_height=NULL, block_hash=NULL, commitment_ok=true, chain_ok=true, finalized_at=NULL, updated_at=%s "
++        "WHERE batch_id=%s",
+         (txid, nonce, attempt, now, batch_id),
+     )
+-    audit.append(conn, actor, "settlement.submitted", "settlement_batch", batch_id, {"txid": txid, "nonce": nonce, "asset": batch["asset"]})
++    audit.append(conn, actor, "settlement.submitted", "settlement_batch", batch_id, {
++        "batch_id": batch_id, "txid": txid, "nonce": nonce, "asset": batch["asset"],
++        "commitment": batch["commitment"], "attempt": attempt,
++        "anchor_parent_hash": anchor_parent_hash,
++    })
+     return {"batch": batch_view(conn, get_batch(conn, batch_id)), "created": True}
+ 
+ 
++def _summary_from_row(row, chain_ok, commitment_ok=None):
++    return {
++        "batch_id": row["batch_id"],
++        "status": display_status(row),
++        "confirmations": int(row["confirmations"]),
++        "txid": row["txid"],
++        "chain_ok": bool(chain_ok),
++        "commitment_ok": bool(row["commitment_ok"] if commitment_ok is None else commitment_ok),
++    }
++
++
+ def observe(conn, actor="api"):
++    chain_ok, broken_at = sim.verify_chain(conn)
+     head = sim.tip(conn)
+-    rows = conn.execute("SELECT * FROM settlement_batches WHERE txid IS NOT NULL ORDER BY batch_id").fetchall()
+-    summary = []
++    tip_height = int(head["height"]) if head else None
++    rows = conn.execute(
++        "SELECT * FROM settlement_batches WHERE txid IS NOT NULL AND status IN ('submitted','tentative','final') "
++        "ORDER BY batch_id"
++    ).fetchall()
++    if not chain_ok:
++        for batch in rows:
++            conn.execute("UPDATE settlement_batches SET chain_ok=false WHERE batch_id=%s", (batch["batch_id"],))
++        return {
++            "chain_ok": False, "broken_at": broken_at,
++            "tip_height": tip_height,
++            "tip_hash": head["hash"] if head else None,
++            "batches": [_summary_from_row(batch, False) for batch in rows],
++        }
++
++    now = utcnow()
++    summaries = []
+     for batch in rows:
+         tx = conn.execute("SELECT * FROM chain_txs WHERE txid = %s", (batch["txid"],)).fetchone()
+-        if tx is not None and tx["status"] == "included":
+-            confirmations = int(head["height"]) - int(tx["block_height"]) + 1
+-            conn.execute(
+-                "UPDATE settlement_batches SET status = 'final', confirmations = %s, block_height = %s, block_hash = %s, finalized_at = COALESCE(finalized_at, %s), updated_at = %s WHERE batch_id = %s",
+-                (confirmations, int(tx["block_height"]), tx["block_hash"], utcnow(), utcnow(), batch["batch_id"]),
+-            )
+-            summary.append({"batch_id": batch["batch_id"], "status": "final", "confirmations": confirmations, "txid": batch["txid"], "chain_ok": True, "commitment_ok": True})
++        if tx is None:
++            valid, confirmations = True, 0
+         else:
+-            summary.append({"batch_id": batch["batch_id"], "status": batch["status"], "confirmations": 0, "txid": batch["txid"], "chain_ok": True, "commitment_ok": True})
+-    return {"chain_ok": True, "broken_at": None, "tip_height": head["height"], "tip_hash": head["hash"], "batches": summary}
++            valid, _reasons = validate_transaction(batch, tx, operator_id())
++            if tx["status"] == "included" and tx["block_height"] is not None:
++                confirmations = int(tip_height) - int(tx["block_height"]) + 1
++            else:
++                confirmations = 0
++        target = compute_target(batch, tx, valid, confirmations, True)
++        updated = sync_batch(conn, batch, target, tx, valid, confirmations, True, actor, now)
++        summaries.append(_summary_from_row(updated, True, valid))
++    return {
++        "chain_ok": True, "broken_at": None,
++        "tip_height": tip_height,
++        "tip_hash": head["hash"] if head else None,
++        "batches": summaries,
++    }
+ 
+ 
+ def reconcile(conn, actor="api"):
++    chain_ok, broken_at = sim.verify_chain(conn)
++    head = sim.tip(conn)
++    tip_height = int(head["height"]) if head else None
++    batches = conn.execute("SELECT * FROM settlement_batches ORDER BY batch_id").fetchall()
++    discrepancies = []
++    candidates = []
++    now = utcnow()
++    if not chain_ok:
++        discrepancies.append({
++            "type": "chain_integrity", "batch_id": None, "detail": {"broken_at": broken_at},
++        })
++
++    for batch in batches:
++        positions = positions_of(conn, batch["batch_id"])
++        total = sum(net for _, net in positions)
++        struct_bad = False
++        if not positions or total != 0:
++            discrepancies.append({
++                "type": "positions_imbalanced", "batch_id": batch["batch_id"],
++                "detail": {"sum": str(total), "count": len(positions)},
++            })
++            struct_bad = True
++        digest = position_digest(positions)
++        if digest != batch["positions_sha256"]:
++            discrepancies.append({
++                "type": "positions_digest_mismatch", "batch_id": batch["batch_id"],
++                "detail": {"actual": digest, "expected": batch["positions_sha256"]},
++            })
++            struct_bad = True
++
++        tx = None
++        valid = True
++        reasons = []
++        if batch["txid"] is not None:
++            tx = conn.execute("SELECT * FROM chain_txs WHERE txid = %s", (batch["txid"],)).fetchone()
++            if tx is not None:
++                valid, reasons = validate_transaction(batch, tx, operator_id())
++                if not valid:
++                    discrepancies.append({
++                        "type": "commitment_mismatch", "batch_id": batch["batch_id"],
++                        "detail": {"txid": batch["txid"], "reasons": reasons},
++                    })
++
++        if chain_ok:
++            confirmations = 0
++            if tx is not None and tx["status"] == "included" and tx["block_height"] is not None:
++                confirmations = int(tip_height) - int(tx["block_height"]) + 1
++            target = compute_target(batch, tx, valid, confirmations, True)
++            if target != batch["status"]:
++                discrepancies.append({
++                    "type": "local_state_mismatch", "batch_id": batch["batch_id"],
++                    "detail": {"local": batch["status"], "chain": target},
++                })
++                if not struct_bad:
++                    candidates.append((batch, target, tx, valid, confirmations))
++
++    repaired = []
++    if chain_ok:
++        for batch, target, tx, valid, confirmations in candidates:
++            sync_batch(conn, batch, target, tx, valid, confirmations, True, actor, now)
++            repaired.append(batch["batch_id"])
++        if repaired:
++            audit.append(conn, actor, "recon.repair", "reconciliation", "settlements", {
++                "count": len(repaired), "batch_ids": repaired,
++            })
+     return {
+-        "ok": True, "chain_ok": True, "broken_at": None, "tip_height": sim.tip(conn)["height"],
+-        "discrepancies": [], "repaired": [],
++        "ok": len(discrepancies) == 0,
++        "chain_ok": chain_ok, "broken_at": broken_at,
++        "tip_height": tip_height,
++        "discrepancies": discrepancies, "repaired": repaired,
+     }
+ 
+ 

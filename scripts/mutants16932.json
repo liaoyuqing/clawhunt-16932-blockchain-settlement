@@ -1,0 +1,162 @@
+[
+  {
+    "id": "M01",
+    "file": "netting.py",
+    "operator": "state-assignment-removal",
+    "description": "netting no longer assigns journal entries to the cycle",
+    "old": "    conn.execute(\"UPDATE journal_entries SET cycle_id = %s WHERE cycle_id IS NULL\", (period_id,))",
+    "new": "    pass  # mutation: entries stay unassigned"
+  },
+  {
+    "id": "M02",
+    "file": "netting.py",
+    "operator": "arithmetic",
+    "description": "total debit is computed from credits and halved",
+    "old": "        total_debit = sum(-net for _, net in positions if net < 0)",
+    "new": "        total_debit = sum(net for _, net in positions if net > 0) // 2"
+  },
+  {
+    "id": "M03",
+    "file": "netting.py",
+    "operator": "hash-input",
+    "description": "positions digest drops the sign of each net position",
+    "old": "        positions_sha256 = h32(\"\".join(f\"{account_id}:{net}\\n\" for account_id, net in positions))",
+    "new": "        positions_sha256 = h32(\"\".join(f\"{account_id}:{abs(net)}\\n\" for account_id, net in positions))"
+  },
+  {
+    "id": "M04",
+    "file": "ledger.py",
+    "operator": "validation-removal",
+    "description": "unbalanced journal postings are accepted",
+    "old": "    if sum(amount for _, amount in parsed) != 0:\n        raise HTTPException(status_code=422, detail=\"postings_unbalanced\")",
+    "new": "    if False:\n        raise HTTPException(status_code=422, detail=\"postings_unbalanced\")"
+  },
+  {
+    "id": "M05",
+    "file": "money.py",
+    "operator": "validation-removal",
+    "description": "non-canonical amount forms such as +5 or 05 are accepted",
+    "old": "    if not _AMOUNT.match(value):\n        raise ValueError(\"amount_minor must be a canonical integer string\")",
+    "new": "    if False:\n        raise ValueError(\"amount_minor must be a canonical integer string\")"
+  },
+  {
+    "id": "M06",
+    "file": "ledger.py",
+    "operator": "idempotency-removal",
+    "description": "replaying an external_ref is treated as a conflict instead of returning the original entry",
+    "old": "            return entry_view(conn, existing, created=False)",
+    "new": "            raise HTTPException(status_code=409, detail=\"external_ref_conflict\")"
+  },
+  {
+    "id": "M07",
+    "file": "ledger.py",
+    "operator": "guard-removal",
+    "description": "journal postings are allowed for accounts under dispute",
+    "old": "    for account_id, _ in parsed:\n        if account_under_dispute(conn, account_id):\n            raise HTTPException(status_code=409, detail=\"account_frozen\")",
+    "new": "    for account_id, _ in parsed:\n        if False:\n            raise HTTPException(status_code=409, detail=\"account_frozen\")"
+  },
+  {
+    "id": "M08",
+    "file": "settlement.py",
+    "operator": "nonce-reuse",
+    "description": "every settlement transaction gets nonce 1",
+    "old": "    nonce = sim.next_nonce(conn, operator_id())",
+    "new": "    nonce = 1"
+  },
+  {
+    "id": "M09",
+    "file": "settlement.py",
+    "operator": "threshold",
+    "description": "finality threshold lowered from 12 to 11 confirmations",
+    "old": "CONFIRMATIONS = 12",
+    "new": "CONFIRMATIONS = 11"
+  },
+  {
+    "id": "M10",
+    "file": "settlement.py",
+    "operator": "guard-removal",
+    "description": "submit accepts a batch that is under dispute hold",
+    "old": "    if batch[\"on_hold\"]:\n        raise HTTPException(status_code=409, detail=\"batch_on_hold\")",
+    "new": "    if False:\n        raise HTTPException(status_code=409, detail=\"batch_on_hold\")"
+  },
+  {
+    "id": "M11",
+    "file": "settlement.py",
+    "operator": "state-machine",
+    "description": "an orphaned chain transaction is treated as final instead of reverted",
+    "old": "        if tx is None or tx[\"status\"] == \"orphaned\":\n            derived = \"reverted\"",
+    "new": "        if tx is None or tx[\"status\"] == \"orphaned\":\n            derived = \"final\""
+  },
+  {
+    "id": "M12",
+    "file": "settlement.py",
+    "operator": "integrity-check-removal",
+    "description": "observe keeps applying state transitions while the block hash chain is broken",
+    "old": "        if not chain_ok:\n            conn.execute(\"UPDATE settlement_batches SET chain_ok = false, updated_at = %s WHERE batch_id = %s\", (now, batch[\"batch_id\"]))\n            summary.append({\"batch_id\": batch[\"batch_id\"], \"status\": \"on_hold\" if batch[\"on_hold\"] else batch[\"status\"], \"confirmations\": 0, \"txid\": batch[\"txid\"], \"chain_ok\": False, \"commitment_ok\": batch[\"commitment_ok\"]})\n            continue",
+    "new": "        if False:\n            continue"
+  },
+  {
+    "id": "M13",
+    "file": "settlement.py",
+    "operator": "verification-removal",
+    "description": "chain payload hash and commitment binding are no longer validated",
+    "old": "        if h32(canonical_json(payload)) != tx[\"payload_hash\"]:\n            return False\n        return (\n            payload.get(\"batch_id\") == batch[\"batch_id\"]\n            and payload.get(\"asset\") == batch[\"asset\"]\n            and payload.get(\"period_id\") == batch[\"period_id\"]\n            and payload.get(\"commitment\") == batch[\"commitment\"]\n            and payload.get(\"operator\") == tx[\"operator\"]\n            and int(payload.get(\"nonce\")) == int(tx[\"nonce\"])\n            and int(payload.get(\"attempt\")) == int(tx[\"attempt\"])\n            and tx[\"commitment\"] == batch[\"commitment\"]\n            and tx[\"batch_id\"] == batch[\"batch_id\"]\n        )",
+    "new": "        return (\n            payload.get(\"batch_id\") == batch[\"batch_id\"]\n            and payload.get(\"asset\") == batch[\"asset\"]\n            and payload.get(\"period_id\") == batch[\"period_id\"]\n            and payload.get(\"operator\") == tx[\"operator\"]\n            and int(payload.get(\"nonce\")) == int(tx[\"nonce\"])\n            and int(payload.get(\"attempt\")) == int(tx[\"attempt\"])\n            and tx[\"batch_id\"] == batch[\"batch_id\"]\n        )"
+  },
+  {
+    "id": "M14",
+    "file": "settlement.py",
+    "operator": "repair-removal",
+    "description": "reconcile reports a local state mismatch but no longer repairs it",
+    "old": "            if chain_ok:\n                apply_state(conn, batch, state, actor, \"reconcile\")\n                repaired.append(batch_id)",
+    "new": "            if chain_ok:\n                pass"
+  },
+  {
+    "id": "M15",
+    "file": "settlement.py",
+    "operator": "report-stub",
+    "description": "reconcile stops reporting imbalanced positions",
+    "old": "        if not positions or net_sum != 0:\n            discrepancies.append({\"type\": \"positions_imbalanced\", \"batch_id\": batch_id, \"detail\": {\"sum\": str(net_sum), \"count\": len(positions)}})",
+    "new": "        if False:\n            discrepancies.append({\"type\": \"positions_imbalanced\", \"batch_id\": batch_id, \"detail\": {\"sum\": str(net_sum), \"count\": len(positions)}})"
+  },
+  {
+    "id": "M16",
+    "file": "audit.py",
+    "operator": "hash-chain-break",
+    "description": "audit previous hash is pinned to GENESIS",
+    "old": "    prev_hash = last[\"hash\"] if last else GENESIS",
+    "new": "    prev_hash = GENESIS"
+  },
+  {
+    "id": "M17",
+    "file": "db.py",
+    "operator": "constraint-removal",
+    "description": "append-only trigger for audit_log is not installed",
+    "old": "    for statement in DDL + TRIGGER_DDL:\n        conn.execute(statement)",
+    "new": "    for statement in DDL:\n        conn.execute(statement)"
+  },
+  {
+    "id": "M18",
+    "file": "audit.py",
+    "operator": "verification-stub",
+    "description": "audit verify never flags a broken link",
+    "old": "        if row[\"prev_hash\"] != prev_hash or digest != row[\"hash\"]:\n            return {\"ok\": False, \"checked\": checked, \"broken_at\": row[\"id\"]}",
+    "new": "        if False:\n            return {\"ok\": False, \"checked\": checked, \"broken_at\": row[\"id\"]}"
+  },
+  {
+    "id": "M19",
+    "file": "settlement.py",
+    "operator": "idempotency-removal",
+    "description": "re-submitting an in-flight batch raises instead of returning the existing transaction",
+    "old": "    if batch[\"status\"] in (\"submitted\", \"tentative\", \"final\") and batch[\"txid\"]:\n        return {\"batch\": batch_view(conn, batch), \"created\": False}",
+    "new": "    if False:\n        return {\"batch\": batch_view(conn, batch), \"created\": False}"
+  },
+  {
+    "id": "M20",
+    "file": "disputes.py",
+    "operator": "guard-removal",
+    "description": "a second open dispute for the same account is accepted",
+    "old": "    if conn.execute(\n        \"SELECT 1 FROM disputes WHERE account_id = %s AND status = 'open'\", (account_id,)\n    ).fetchone() is not None:\n        raise HTTPException(status_code=409, detail=\"dispute_exists\")",
+    "new": "    if False:\n        raise HTTPException(status_code=409, detail=\"dispute_exists\")"
+  }
+]

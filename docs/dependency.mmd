@@ -1,0 +1,10 @@
+graph TD
+  M0["M0 H0-H8: environment + deterministic dataset"] --> M1["M1 H8-H20: R1 integer ledger"]
+  M1 --> M2["M2 H20-H32: R2 netting"]
+  M2 --> M3["M3 H32-H48: R3 chain settlement + reorg"]
+  M3 --> M4["M4 H48-H58: R4/R5 dispute freeze + reconcile"]
+  M4 --> M5["M5 H58-H72: R6 audit + mutation + trial + packaging"]
+  M0 -. simulator + dataset contract .-> M3
+  M1 -. posting/balance fixtures .-> M3
+  M2 -. batch/commitment fixtures .-> M4
+  M3 -. chain state .-> M5

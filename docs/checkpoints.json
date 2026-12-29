@@ -1,0 +1,197 @@
+{
+  "horizon_hours": 72,
+  "anchor_utc": "2026-12-28T20:00:00+00:00",
+  "milestones": [
+    {
+      "id": "M0",
+      "window": {
+        "start_h": 0,
+        "end_h": 8
+      },
+      "deps": [],
+      "ac": [
+        "AC1"
+      ],
+      "checkpoint": {
+        "commands": [
+          "python -m settlerail.seed",
+          "python -m pytest /tests/test_outputs.py -q -k 'seed_dataset or seed_ledger'",
+          "python -m compileall -q /app/settlerail /app/simchain"
+        ],
+        "expected": [
+          "summary: assets=8 accounts=300 journal_entries=12000 postings=26400 chain_blocks=4320",
+          "2 passed",
+          "compileall exit 0"
+        ],
+        "evidence": [
+          "environment/settlerail/seed.py",
+          "environment/simchain/sim.py",
+          "tests/test_outputs.py"
+        ]
+      },
+      "token_budget": 40000,
+      "wait_seconds": 600
+    },
+    {
+      "id": "M1",
+      "window": {
+        "start_h": 8,
+        "end_h": 20
+      },
+      "deps": [
+        "M0"
+      ],
+      "ac": [
+        "AC1",
+        "AC2"
+      ],
+      "checkpoint": {
+        "commands": [
+          "python -m pytest /tests/test_outputs.py -q -k 'journal or balances'"
+        ],
+        "expected": [
+          "12 passed（journal/balances 全部用例）"
+        ],
+        "evidence": [
+          "solution/reference/settlerail/money.py",
+          "solution/reference/settlerail/ledger.py",
+          "tests/test_outputs.py"
+        ]
+      },
+      "token_budget": 60000,
+      "wait_seconds": 900
+    },
+    {
+      "id": "M2",
+      "window": {
+        "start_h": 20,
+        "end_h": 32
+      },
+      "deps": [
+        "M1"
+      ],
+      "ac": [
+        "AC2"
+      ],
+      "checkpoint": {
+        "commands": [
+          "python -m pytest /tests/test_outputs.py -q -k 'netting'"
+        ],
+        "expected": [
+          "3 passed（netting_matches / netting_assigns / netting_zero_net）"
+        ],
+        "evidence": [
+          "solution/reference/settlerail/netting.py",
+          "docs/evidence/ac2-reference.log"
+        ]
+      },
+      "token_budget": 60000,
+      "wait_seconds": 900
+    },
+    {
+      "id": "M3",
+      "window": {
+        "start_h": 32,
+        "end_h": 48
+      },
+      "deps": [
+        "M2"
+      ],
+      "ac": [
+        "AC2"
+      ],
+      "checkpoint": {
+        "commands": [
+          "python -m pytest /tests/test_outputs.py -q -k 'submit or tentative or observe_before or parent_hash or repeated_observe or reorg or commitment'"
+        ],
+        "expected": [
+          "10 passed（nonce、finality、reorg、commitment 用例）"
+        ],
+        "evidence": [
+          "solution/reference/settlerail/settlement.py",
+          "docs/evidence/ac2-reference.log"
+        ]
+      },
+      "token_budget": 90000,
+      "wait_seconds": 1200
+    },
+    {
+      "id": "M4",
+      "window": {
+        "start_h": 48,
+        "end_h": 58
+      },
+      "deps": [
+        "M3"
+      ],
+      "ac": [
+        "AC2"
+      ],
+      "checkpoint": {
+        "commands": [
+          "python -m pytest /tests/test_outputs.py -q -k 'dispute or reconcile'"
+        ],
+        "expected": [
+          "4 passed（dispute / reconcile_repairs / reconcile_positions / reconcile_integrity）"
+        ],
+        "evidence": [
+          "solution/reference/settlerail/disputes.py",
+          "docs/evidence/ac2-reference.log"
+        ]
+      },
+      "token_budget": 60000,
+      "wait_seconds": 900
+    },
+    {
+      "id": "M5",
+      "window": {
+        "start_h": 58,
+        "end_h": 72
+      },
+      "deps": [
+        "M4"
+      ],
+      "ac": [
+        "AC2",
+        "AC3",
+        "AC4",
+        "AC5",
+        "AC6"
+      ],
+      "checkpoint": {
+        "commands": [
+          "python scripts/grade.py --variant reference --no-build --log docs/evidence/ac2-reference.log",
+          "python scripts/grade.py --variant baseline --no-build --log docs/evidence/ac2-baseline.log",
+          "python scripts/run_mutations.py",
+          "python docs/audit_trial.py --trial-dir docs/ac5-trial --baseline environment/settlerail --tests-dir tests --patch docs/ac5-trial/patch.diff --grading-log docs/ac5-trial/grading.log --hashes docs/ac5-trial/tests-sha256.json --out docs/ac5-audit.txt",
+          "python docs/check_trace.py"
+        ],
+        "expected": [
+          "reference: 28 passed, pytest_exit=0, reward=1",
+          "baseline: 25 failed, 3 passed, pytest_exit=1, reward=0",
+          "mutation: 20/20 killed",
+          "audit: PASS verdict",
+          "trace: ok true, six milestones over H0-H72"
+        ],
+        "evidence": [
+          "docs/evidence/ac2-reference.log",
+          "docs/evidence/ac2-baseline.log",
+          "docs/evidence/ac3-mutation-run.log",
+          "docs/ac3-mutation.jsonl",
+          "docs/mutation-report.md",
+          "docs/ac5-audit.txt",
+          "docs/evidence/ac5-audit-run.log",
+          "docs/evidence/ac4-check-trace.log",
+          "SOURCES.csv",
+          "LICENSE"
+        ]
+      },
+      "token_budget": 90000,
+      "wait_seconds": 1800
+    }
+  ],
+  "totals": {
+    "token_budget": 400000,
+    "wait_seconds": 6300
+  }
+}

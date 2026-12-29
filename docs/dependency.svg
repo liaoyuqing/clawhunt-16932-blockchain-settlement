@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" font-family="Arial, Helvetica, sans-serif">
+<defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#37474f"/></marker></defs>
+<rect x="0" y="0" width="1200" height="300" fill="#f7f9fb"/>
+<text x="30" y="34" font-size="20" font-weight="bold" fill="#102027">SettleRail B4 milestone dependency graph (H0-H72)</text>
+<rect x="30" y="90" width="170" height="120" rx="10" fill="#ffffff" stroke="#37474f" stroke-width="2"/>
+<text x="42" y="118" font-size="18" font-weight="bold" fill="#0d47a1">M0</text>
+<text x="90" y="118" font-size="13" fill="#455a64">H0-H8</text>
+<text x="42" y="146" font-size="13" fill="#263238">environment + dataset</text>
+<text x="42" y="170" font-size="12" fill="#607d8b">AC1</text>
+<text x="42" y="194" font-size="11" fill="#78909c">depends on -</text>
+<line x1="200" y1="150" x2="225" y2="150" stroke="#37474f" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="225" y="90" width="170" height="120" rx="10" fill="#ffffff" stroke="#37474f" stroke-width="2"/>
+<text x="237" y="118" font-size="18" font-weight="bold" fill="#0d47a1">M1</text>
+<text x="285" y="118" font-size="13" fill="#455a64">H8-H20</text>
+<text x="237" y="146" font-size="13" fill="#263238">R1 integer ledger</text>
+<text x="237" y="170" font-size="12" fill="#607d8b">AC1, AC2</text>
+<text x="237" y="194" font-size="11" fill="#78909c">depends on M0</text>
+<line x1="395" y1="150" x2="420" y2="150" stroke="#37474f" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="420" y="90" width="170" height="120" rx="10" fill="#ffffff" stroke="#37474f" stroke-width="2"/>
+<text x="432" y="118" font-size="18" font-weight="bold" fill="#0d47a1">M2</text>
+<text x="480" y="118" font-size="13" fill="#455a64">H20-H32</text>
+<text x="432" y="146" font-size="13" fill="#263238">R2 netting</text>
+<text x="432" y="170" font-size="12" fill="#607d8b">AC2</text>
+<text x="432" y="194" font-size="11" fill="#78909c">depends on M1</text>
+<line x1="590" y1="150" x2="615" y2="150" stroke="#37474f" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="615" y="90" width="170" height="120" rx="10" fill="#ffffff" stroke="#37474f" stroke-width="2"/>
+<text x="627" y="118" font-size="18" font-weight="bold" fill="#0d47a1">M3</text>
+<text x="675" y="118" font-size="13" fill="#455a64">H32-H48</text>
+<text x="627" y="146" font-size="13" fill="#263238">R3 chain settlement + reorg</text>
+<text x="627" y="170" font-size="12" fill="#607d8b">AC2</text>
+<text x="627" y="194" font-size="11" fill="#78909c">depends on M2</text>
+<line x1="785" y1="150" x2="810" y2="150" stroke="#37474f" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="810" y="90" width="170" height="120" rx="10" fill="#ffffff" stroke="#37474f" stroke-width="2"/>
+<text x="822" y="118" font-size="18" font-weight="bold" fill="#0d47a1">M4</text>
+<text x="870" y="118" font-size="13" fill="#455a64">H48-H58</text>
+<text x="822" y="146" font-size="13" fill="#263238">R4/R5 dispute + reconcile</text>
+<text x="822" y="170" font-size="12" fill="#607d8b">AC2</text>
+<text x="822" y="194" font-size="11" fill="#78909c">depends on M3</text>
+<line x1="980" y1="150" x2="1005" y2="150" stroke="#37474f" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="1005" y="90" width="170" height="120" rx="10" fill="#ffffff" stroke="#37474f" stroke-width="2"/>
+<text x="1017" y="118" font-size="18" font-weight="bold" fill="#0d47a1">M5</text>
+<text x="1065" y="118" font-size="13" fill="#455a64">H58-H72</text>
+<text x="1017" y="146" font-size="13" fill="#263238">R6 audit + mutation + trial</text>
+<text x="1017" y="170" font-size="12" fill="#607d8b">AC2-AC6</text>
+<text x="1017" y="194" font-size="11" fill="#78909c">depends on M4</text>
+<text x="30" y="252" font-size="12" fill="#455a64">Validated by docs/check_trace.py: each dependency finishes before the dependent milestone starts (acyclic).</text>
+<text x="30" y="274" font-size="12" fill="#455a64">Planned totals: 400000 tokens, 6300 seconds build/wait. Machine-readable graph: docs/dependency.mmd</text>
+</svg>

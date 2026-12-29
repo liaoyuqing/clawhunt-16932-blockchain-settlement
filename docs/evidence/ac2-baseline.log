@@ -1,0 +1,92 @@
+ Network settlerail16932_default Creating 
+ Network settlerail16932_default Created 
+ Container settlerail16932-db-1 Creating 
+ Container settlerail16932-db-1 Created 
+ Container settlerail16932-db-1 Starting 
+ Container settlerail16932-db-1 Started 
+ Container settlerail16932-db-1 Waiting 
+ Container settlerail16932-db-1 Healthy 
+..FFFFFFFFFFFFFFFFFFFFFFFFF.                                             [100%]
+=================================== FAILURES ===================================
+/tests/test_outputs.py:129: AssertionError: assert 3888499999999999868928 == 3888500000000000000000
+/tests/test_outputs.py:138: assert 201 == 422
+/tests/test_outputs.py:161: AssertionError: ('1.5', 201, '{"entry_id":12002,"asset":"USD","external_ref":null,"description":"bad","cycle_id":null,"postings":[{"ac...":"1"},{"account_id":"ACC-0002","amount_minor":"-1"}],"created_at":"2026-12-29T13:44:38.295172+00:00","created":true}')
+/tests/test_outputs.py:179: AssertionError: assert '-1000000000000000117440512' == '-1000000000000000123456789'
+/tests/test_outputs.py:202: assert (409 == 200)
+/tests/test_outputs.py:221: assert (True is True and 11994 == ((12000 - 10) + 2))
+/tests/test_outputs.py:245: KeyError: 'p1'
+/tests/test_outputs.py:273: assert (True is True and 11997 == 3)
+/tests/test_outputs.py:283: KeyError: 'p1'
+/tests/test_outputs.py:303: KeyError: 'p1'
+/tests/test_outputs.py:318: KeyError: 'p1'
+/tests/test_outputs.py:357: KeyError: 'p1'
+/tests/test_outputs.py:368: KeyError: 'usd_batch'
+/tests/test_outputs.py:399: KeyError: 'usd_batch'
+/tests/test_outputs.py:411: KeyError: 'p1'
+/tests/test_outputs.py:446: KeyError: 'p1'
+/tests/test_outputs.py:477: KeyError: 'p1'
+/tests/test_outputs.py:508: KeyError: 'p1'
+/tests/test_outputs.py:543: AssertionError: assert 201 == 409
+/tests/test_outputs.py:607: assert (201 == 201 and 1 == 9)
+/tests/test_outputs.py:634: KeyError: 'p1'
+/tests/test_outputs.py:659: assert (True is False)
+/tests/test_outputs.py:673: AssertionError: assert (16 == 16 and 16 > 20)
+/tests/test_outputs.py:697: Failed: DID NOT RAISE <class 'psycopg.Error'>
+/tests/test_outputs.py:733: assert (False is True)
+=============================== warnings summary ===============================
+../usr/local/lib/python3.11/site-packages/starlette/testclient.py:40
+  /usr/local/lib/python3.11/site-packages/starlette/testclient.py:40: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+../usr/local/lib/python3.11/site-packages/_pytest/cacheprovider.py:475
+  /usr/local/lib/python3.11/site-packages/_pytest/cacheprovider.py:475: PytestCacheWarning: could not create cache path /tests/.pytest_cache/v/cache/nodeids: [Errno 30] Read-only file system: '/tests/pytest-cache-files-55_3nkgj'
+    config.cache.set("cache/nodeids", sorted(self.cached_nodeids))
+
+../usr/local/lib/python3.11/site-packages/_pytest/cacheprovider.py:429
+  /usr/local/lib/python3.11/site-packages/_pytest/cacheprovider.py:429: PytestCacheWarning: could not create cache path /tests/.pytest_cache/v/cache/lastfailed: [Errno 30] Read-only file system: '/tests/pytest-cache-files-o_dgs2km'
+    config.cache.set("cache/lastfailed", self.lastfailed)
+
+../usr/local/lib/python3.11/site-packages/_pytest/stepwise.py:51
+  /usr/local/lib/python3.11/site-packages/_pytest/stepwise.py:51: PytestCacheWarning: could not create cache path /tests/.pytest_cache/v/cache/stepwise: [Errno 30] Read-only file system: '/tests/pytest-cache-files-gus741y6'
+    session.config.cache.set(STEPWISE_CACHE_DIR, [])
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED ../tests/test_outputs.py::test_balances_match_postings_integer_exact
+FAILED ../tests/test_outputs.py::test_journal_rejects_unbalanced_and_unknown_accounts
+FAILED ../tests/test_outputs.py::test_journal_rejects_non_integer_amount_forms
+FAILED ../tests/test_outputs.py::test_journal_accepts_large_integers_exactly
+FAILED ../tests/test_outputs.py::test_journal_external_ref_idempotency - asse...
+FAILED ../tests/test_outputs.py::test_netting_matches_independent_computation
+FAILED ../tests/test_outputs.py::test_netting_assigns_entries_and_is_idempotent
+FAILED ../tests/test_outputs.py::test_netting_zero_net_cycle_produces_no_batch
+FAILED ../tests/test_outputs.py::test_submit_creates_chain_tx_with_nonce_and_commitment
+FAILED ../tests/test_outputs.py::test_submit_is_idempotent_and_allocates_sequential_nonces
+FAILED ../tests/test_outputs.py::test_tentative_then_final_at_twelve_confirmations
+FAILED ../tests/test_outputs.py::test_observe_before_inclusion_keeps_submitted
+FAILED ../tests/test_outputs.py::test_parent_hash_tamper_blocks_finalization
+FAILED ../tests/test_outputs.py::test_repeated_observe_is_idempotent - KeyErr...
+FAILED ../tests/test_outputs.py::test_reorg_reverts_tentative_batch_and_allows_resubmit
+FAILED ../tests/test_outputs.py::test_reorg_reincluded_tx_becomes_tentative_on_new_branch
+FAILED ../tests/test_outputs.py::test_reorg_reverts_final_batch_and_resubmission_recovers
+FAILED ../tests/test_outputs.py::test_commitment_mismatch_blocks_finality_until_restored
+FAILED ../tests/test_outputs.py::test_dispute_freezes_account_and_holds_batches
+FAILED ../tests/test_outputs.py::test_reconcile_repairs_local_state_from_chain
+FAILED ../tests/test_outputs.py::test_reconcile_detects_position_tampering_without_hiding_it
+FAILED ../tests/test_outputs.py::test_reconcile_reports_chain_integrity_without_repairing
+FAILED ../tests/test_outputs.py::test_audit_chain_links_and_verify - Assertio...
+FAILED ../tests/test_outputs.py::test_audit_log_is_append_only_at_database_level
+FAILED ../tests/test_outputs.py::test_health_and_chain_status - assert (False...
+25 failed, 3 passed, 4 warnings in 19.44s
+
+ Container settlerail16932-db-1 Running 
+ Container settlerail16932-db-1 Waiting 
+ Container settlerail16932-db-1 Healthy 
+ Container settlerail16932-app-run-b4a1a218ff6b Creating 
+ Container settlerail16932-app-run-b4a1a218ff6b Created 
+
+=== grading summary ===
+variant=baseline
+pytest_exit=1
+reward=0
+elapsed_seconds=54.4

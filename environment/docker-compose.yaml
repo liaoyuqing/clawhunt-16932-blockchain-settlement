@@ -1,0 +1,23 @@
+# Local/Harbor runtime: PostgreSQL 16 + SettleRail API.
+# Credentials below are synthetic development values that only work inside this compose project.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: settlerail
+      POSTGRES_PASSWORD: "synthetic-db-password-local-only"
+      POSTGRES_DB: settlerail
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U settlerail -d settlerail"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  app:
+    build: .
+    environment:
+      SETTLERAIL_DATABASE_URL: "postgresql://settlerail@db:5432/settlerail"
+      PGPASSWORD: "synthetic-db-password-local-only"
+      SETTLERAIL_OPERATOR: operator-001
+    depends_on:
+      db:
+        condition: service_healthy
